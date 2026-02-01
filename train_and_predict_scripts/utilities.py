@@ -287,3 +287,108 @@ def ensemble_predict(ensemble_components_file_path_and_name_list, dataset_df):
     dataset_df.to_csv("predictions.csv", index=False)
 
     return dataset_df
+
+def fine_tune_main(
+        train_model_spec_list: list[TrainModelSpec],
+        pretrained_model_version: str,
+        model_tasks=(Model_task.CLASSIFICATION_TASK, Model_task.REGRESSION_TASK),
+        generated_off=False, padding_type=Padding_type.GAP, k_fold_number=None,
+        load_predefined_folds=False, include_gmt_score=False,
+        include_nuclea_seq_score=False, num_epochs=None, learning_rate=None):
+    """
+    Manages the fine-tuning process for multiple model specifications.
+
+    This function fine-tunes pre-trained models on a new dataset, allowing adaptation
+    to new tasks or datasets while preserving learned representations.
+
+    Args:
+        train_model_spec_list (list[TrainModelSpec]): A list of `TrainModelSpec` objects,
+                                                      each defining a fine-tuning configuration.
+        pretrained_model_version (str): Version identifier of pre-trained models to load and fine-tune.
+        model_tasks (tuple of Model_task, optional): Specifies model tasks (classification, regression, or both).
+                                                     Defaults to both.
+        generated_off (bool, optional): If True, fine-tunes on generated off-target sites. Defaults to False.
+        padding_type (Padding_type, optional): Type of padding for sequence representation.
+                                               Defaults to Padding_type.GAP.
+        k_fold_number (int, optional): Number of folds for k-fold cross-validation.
+                                       If None or 1, no cross-validation is performed.
+        load_predefined_folds (bool, optional): If True, loads predefined sgRNAs for folds.
+                                                Defaults to False.
+        include_gmt_score (bool, optional): If True, includes the GMT score as a feature. Defaults to False.
+        include_nuclea_seq_score (bool, optional): If True, includes the NucleaSeq score as a feature.
+                                                   Defaults to False.
+        num_epochs (int, optional): Number of epochs for fine-tuning. If None, uses default from fit_parameters.
+        learning_rate (float, optional): Learning rate for fine-tuning optimizer. If None, uses default.
+    """
+    from OT_deep_score_src.train_utilities import k_fold_fine_tune
+    from OT_deep_score_src.dataset_utilities import load_dataset, load_order_sg_rnas, \
+        load_generated_dataset, split_to_train_and_test
+
+    for train_model_spec in train_model_spec_list:
+        # Force call to the garbage collector
+        gc.collect()
+
+        aligned_str = "aligned" if train_model_spec.aligned else "non_aligned"
+        if generated_off and train_model_spec.aligned:
+            raise ValueError("generated off-targets are not aligned")
+
+        # Load sgRNAs and data
+        sg_rnas = load_order_sg_rnas(train_model_spec.data_type)
+        if generated_off:
+            generated_dataset_df = load_generated_dataset(sg_rnas)
+            if k_fold_number is None:
+                generated_dataset_df, _ = split_to_train_and_test(generated_dataset_df, sg_rnas)
+        else:
+            generated_dataset_df = None
+
+        regular_dataset_df = load_dataset(train_model_spec.data_type, sg_rnas,
+                                          read_threshold=train_model_spec.read_threshold,
+                                          sg_rnas_to_exclude=train_model_spec.sg_rnas_to_exclude)
+        if k_fold_number is None:
+            regular_dataset_df, _ = split_to_train_and_test(regular_dataset_df, sg_rnas)
+
+        for model_task in model_tasks:
+            print("*" * 80)
+            print(f"Fine-tuning {train_model_spec.model_type} for {model_task}")
+            print(f"Pretrained model version: {pretrained_model_version}")
+            print("*" * 80)
+
+            pred_type_path = "distance_models" if train_model_spec.predict_distance else "cleavage_models"
+            if generated_off and train_model_spec.predict_distance:
+                train_dataset_df = generated_dataset_df
+            else:
+                train_dataset_df = regular_dataset_df
+
+            # Fine-tune the model
+            models = k_fold_fine_tune(
+                train_dataset_df,
+                sg_rnas,
+                pretrained_model_version=pretrained_model_version,
+                model_task=model_task,
+                data_type=train_model_spec.data_type,
+                predict_distance=train_model_spec.predict_distance,
+                k_fold_number=k_fold_number,
+                load_predefined_folds=load_predefined_folds,
+                sample_weight=train_model_spec.sample_weight,
+                model_type=train_model_spec.model_type,
+                model_parameters=train_model_spec.model_parameters,
+                fit_parameters=train_model_spec.fit_parameters,
+                include_distance_feature=train_model_spec.include_distance_feature,
+                include_sequence_features=True,
+                include_gmt_score=include_gmt_score,
+                include_nuclea_seq_score=include_nuclea_seq_score,
+                padding_type=padding_type,
+                aligned=train_model_spec.aligned,
+                bulges=True,
+                encoding_type=train_model_spec.encoding_type,
+                flat_encoding=train_model_spec.flat_encoding,
+                gpu=True,
+                val_size=0.1,
+                save_model=True,
+                path_prefix="{}/{}/{}/".format(
+                    train_model_spec.model_version,
+                    "read_ts_{}".format(train_model_spec.read_threshold),
+                    f"{pred_type_path}/{aligned_str}"),
+                testing=False,
+                num_epochs=num_epochs,
+                learning_rate=learning_rate)

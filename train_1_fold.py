@@ -152,7 +152,7 @@ def validate_args_params(model_version, data_type, data_types_to_exclude, transf
     """
     # validate model version
     if model_version.startswith("5_revision"):
-        model_parameters = {"batch_size": 512, "learning_rate": 0.005}
+        model_parameters = {"batch_size": 512, "learning_rate": 0.0005}
     elif model_version.startswith("4_revision"):
         model_parameters = {"batch_size": 512}
     else:

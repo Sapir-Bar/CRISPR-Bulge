@@ -321,3 +321,296 @@ def train(
     gc.collect()
 
     return model
+
+def k_fold_fine_tune(
+        dataset_df, sg_rnas, pretrained_model_version, model_task=Model_task.CLASSIFICATION_TASK,
+        data_type=Data_type.CHANGE_SEQ, predict_distance=False, k_fold_number=None,
+        load_predefined_folds=False, sample_weight=True, model_type=Model_type.XGBOOST,
+        model_parameters=None, fit_parameters=None, include_distance_feature=False,
+        include_sequence_features=True, include_gmt_score=False,
+        include_nuclea_seq_score=False, padding_type=Padding_type.NONE, aligned=True,
+        trans_type=Data_trans_type.LOG1P, trans_all_fold=False,
+        trans_only_positive=False, exclude_sg_rnas_without_positives=False, bulges=False,
+        encoding_type=Encoding_type.ONE_HOT, flat_encoding=True, seq_len=None, gpu=True,
+        val_size=None, skip_num_folds=0, save_model=False, path_prefix="",
+        save_train_log=True, avoid_retrain=False, testing=False, num_epochs=None,
+        learning_rate=None):
+    """
+    Conducts k-fold cross-validation fine-tuning on existing pre-trained models.
+
+    This function allows fine-tuning pre-trained models on a new dataset using
+    cross-validation for robust performance evaluation.
+
+    Args:
+        dataset_df (pd.DataFrame): Dataset for k-fold cross-validation.
+        sg_rnas (list): List of sgRNA sequences.
+        pretrained_model_version (str): Version string to identify pre-trained models to load.
+        model_task (Model_task): Classification or regression task.
+        data_type (Data_type):  The dataset type.
+        predict_distance (bool): If True, fine-tunes a model to predict edit distances.
+        k_fold_number (int): Number of folds for cross-validation.
+        load_predefined_folds (bool): If True, loads predefined folds.
+        sample_weight (bool): Whether to use sample weights during fine-tuning.
+        model_type (Model_type):  The type of model to fine-tune.
+        model_parameters (dict, optional): Model-specific parameters.
+        fit_parameters (dict, optional):  Parameters for the models "fit" method.
+        include_distance_feature (bool): If True, includes the distance feature.
+        include_sequence_features (bool): If True, includes sequence encoding features.
+        include_gmt_score (bool): If True, includes the GMT score as a feature.
+        include_nuclea_seq_score (bool): If True, includes the Nuclea-seq score as a feature.
+        padding_type (Padding_type):  Type of padding for sequence alignment.
+        aligned (bool): Indicates whether sequences are aligned.
+        trans_type (Data_trans_type): Type of data transformation to apply.
+        trans_all_fold (bool): If True, applies transformation across all folds.
+        trans_only_positive (bool): If True, applies transformation only to positive examples.
+        exclude_sg_rnas_without_positives (bool): If True, excludes sgRNAs without positives.
+        bulges (bool): Indicates whether bulges are considered.
+        encoding_type (Encoding_type):  The type of encoding used.
+        flat_encoding (bool): If True, uses flattened encoding.
+        seq_len (int, optional): Sequences length.
+        gpu (bool): If True, use GPU for fine-tuning (if available).
+        val_size (float, optional): Validation set size for neural networks.
+        skip_num_folds (int): Number of initial folds to skip.
+        save_model (bool):  If True, saves the fine-tuned model.
+        path_prefix (str):  Prefix for model save path.
+        save_train_log (bool): If True, saves training log.
+        avoid_retrain (bool): If True, avoids re-training if model exists.
+        testing (bool): If True, limits to a single sgRNA for testing.
+        num_epochs (int, optional): Number of epochs for fine-tuning. If None, uses fit_parameters.
+        learning_rate (float, optional): Learning rate for fine-tuning. If None, uses fit_parameters.
+
+    Returns:
+        list: A list of fine-tuned models (one for each fold).
+    """
+    # Holds all the fine-tuned models
+    models = []
+    
+    # In case we do not have k_fold, we train on all the dataset.
+    sg_rna_folds_list = split_sg_rnas_into_folds(
+        k_fold_number=k_fold_number, sg_rnas=sg_rnas, load_predefined_folds=load_predefined_folds,
+        data_type=data_type)
+
+    for i, sg_rna_fold in enumerate(sg_rna_folds_list[skip_num_folds:]):
+        print("Fine-tune fold ", i + skip_num_folds)
+        print("sgRNAs left for test for this fold:", sg_rna_fold)
+        _, train_dataset_df = create_fold_sets(sg_rna_fold, sg_rnas, dataset_df,
+                                               exclude_sg_rnas_without_positives)
+        model = fine_tune(
+            train_dataset_df=train_dataset_df, model_task=model_task,
+            pretrained_model_version=pretrained_model_version, data_type=data_type,
+            predict_distance=predict_distance, sample_weight=sample_weight, model_type=model_type,
+            model_parameters=model_parameters, fit_parameters=fit_parameters,
+            include_distance_feature=include_distance_feature,
+            include_sequence_features=include_sequence_features, include_gmt_score=include_gmt_score,
+            include_nuclea_seq_score=include_nuclea_seq_score, padding_type=padding_type,
+            aligned=aligned, trans_type=trans_type, trans_all_fold=trans_all_fold,
+            trans_only_positive=trans_only_positive, bulges=bulges, encoding_type=encoding_type,
+            flat_encoding=flat_encoding, seq_len=seq_len, gpu=gpu, val_size=val_size,
+            save_model=save_model, path_prefix=path_prefix, save_train_log=save_train_log,
+            avoid_retrain=avoid_retrain, k_fold_number=k_fold_number,
+            fold_index=None if k_fold_number is None else i+skip_num_folds,
+            testing=testing, num_epochs=num_epochs, learning_rate=learning_rate)
+
+        models.append(model)
+
+    return models
+
+
+def fine_tune(
+        train_dataset_df, model_task=Model_task.CLASSIFICATION_TASK,
+        pretrained_model_version="5_revision", data_type=Data_type.CHANGE_SEQ,
+        predict_distance=False, sample_weight=True, model_type=Model_type.XGBOOST,
+        model_parameters=None, fit_parameters=None, include_distance_feature=False,
+        include_sequence_features=True, include_gmt_score=False,
+        include_nuclea_seq_score=False, padding_type=Padding_type.NONE, aligned=True,
+        trans_type=Data_trans_type.LOG1P, trans_all_fold=False,
+        trans_only_positive=False, bulges=False, encoding_type=Encoding_type.ONE_HOT,
+        flat_encoding=True, seq_len=None, gpu=True, val_size=None, save_model=False,
+        path_prefix="", save_train_log=True, avoid_retrain=False,
+        exclude_sg_rnas_without_positives=False, k_fold_number=None, fold_index=None,
+        testing=False, num_epochs=None, learning_rate=None):
+    """
+    Fine-tunes an existing pre-trained model on a new dataset.
+
+    This function loads a pre-trained model and continues training it on new data,
+    allowing adaptation to new tasks or datasets while preserving learned features.
+
+    Args:
+        train_dataset_df (pd.DataFrame): Training data for fine-tuning.
+        model_task (Model_task): Classification or regression task.
+        pretrained_model_version (str): Version identifier for pre-trained model to load.
+        data_type (Data_type):  The dataset type.
+        predict_distance (bool): If True, fine-tunes a model to predict edit distances.
+        sample_weight (bool): Whether to use sample weights.
+        model_type (Model_type):  The type of model to fine-tune.
+        model_parameters (dict, optional): Model-specific parameters.
+        fit_parameters (dict, optional):  Parameters for the model's "fit" method.
+        include_distance_feature (bool): If True, includes the distance feature.
+        include_sequence_features (bool): If True, includes sequence features.
+        include_gmt_score (bool): If True, includes the GMT score.
+        include_nuclea_seq_score (bool): If True, includes the Nuclea-seq score.
+        padding_type (Padding_type):  Type of padding for sequence alignment.
+        aligned (bool): Indicates whether sequences are aligned.
+        trans_type (Data_trans_type): Type of data transformation to apply.
+        trans_all_fold (bool): If True, applies transformation across all folds.
+        trans_only_positive (bool): If True, applies transformation only to positive examples.
+        bulges (bool): Indicates whether bulges are considered.
+        encoding_type (Encoding_type):  The type of encoding used.
+        flat_encoding (bool): If True, uses flattened encoding.
+        seq_len (int, optional): Sequences length.
+        gpu (bool): If True, use GPU for fine-tuning.
+        val_size (float, optional): Validation set size for neural networks.
+        save_model (bool):  If True, saves the fine-tuned model.
+        path_prefix (str):  Prefix for model save path.
+        save_train_log (bool): If True, saves training log.
+        avoid_retrain (bool): If True, avoids re-training if model exists.
+        exclude_sg_rnas_without_positives (bool): If True, excludes sgRNAs without positives.
+        k_fold_number (int or None): Number of folds for cross-validation.
+        fold_index (int or None): Current fold index.
+        testing (bool): If True, limits to a single sgRNA for testing.
+        num_epochs (int, optional): Number of epochs for fine-tuning.
+        learning_rate (float, optional): Learning rate for fine-tuning optimizer.
+
+    Returns:
+        Model: The fine-tuned model instance.
+    """
+    # Load the pre-trained model
+    pretrained_model_path = extract_model_path(
+        model_task=model_task, data_type=data_type,
+        include_distance_feature=include_distance_feature,
+        include_sequence_features=include_sequence_features,
+        include_gmt_score=include_gmt_score,
+        include_nuclea_seq_score=include_nuclea_seq_score,
+        trans_type=trans_type, trans_all_fold=trans_all_fold,
+        trans_only_positive=trans_only_positive,
+        exclude_sg_rnas_without_positives=exclude_sg_rnas_without_positives,
+        path_prefix=pretrained_model_version + "/read_ts_0/cleavage_models/aligned/",
+        model_type=model_type, encoding_type=encoding_type, bulges=bulges,
+        sample_weight=sample_weight, k_fold_number=None, fold_index=None)
+
+    # Get the save path for the fine-tuned model
+    file_path_and_name = extract_model_path(
+        model_task=model_task, data_type=data_type,
+        include_distance_feature=include_distance_feature,
+        include_sequence_features=include_sequence_features,
+        include_gmt_score=include_gmt_score,
+        include_nuclea_seq_score=include_nuclea_seq_score,
+        trans_type=trans_type, trans_all_fold=trans_all_fold,
+        trans_only_positive=trans_only_positive,
+        exclude_sg_rnas_without_positives=exclude_sg_rnas_without_positives,
+        path_prefix=path_prefix, model_type=model_type, encoding_type=encoding_type,
+        bulges=bulges, sample_weight=sample_weight,
+        k_fold_number=k_fold_number, fold_index=fold_index)
+
+    if testing:
+        test_sg_rna = train_dataset_df[SG_RNA].unique()[0]
+        train_dataset_df = train_dataset_df[train_dataset_df[SG_RNA] == test_sg_rna]
+        save_model, save_train_log = False, False
+
+    if save_model or save_train_log:
+        Path(file_path_and_name).parent.mkdir(parents=True, exist_ok=True)
+        if fit_parameters is not None:
+            with open(file_path_and_name + "_fit_parameters.json", "w") as f:
+                json.dump(fit_parameters, f,
+                          default=lambda o: f"<<non-serializable: {type(o).__qualname__}>>")
+        if model_parameters is not None:
+            with open(file_path_and_name + "_model_parameters.json", "w") as f:
+                json.dump(model_parameters, f,
+                          default=lambda o: f"<<non-serializable: {type(o).__qualname__}>>")
+
+    # Build features
+    start = time.time()
+    features_train = build_sequence_features(
+        train_dataset_df,
+        include_distance_feature=include_distance_feature,
+        include_sequence_features=include_sequence_features,
+        include_gmt_score=include_gmt_score, include_nuclea_seq_score=include_nuclea_seq_score,
+        bulges=bulges, padding_type=padding_type, aligned=aligned,
+        encoding_type=encoding_type, flat_encoding=flat_encoding, seq_len=seq_len)
+    end = time.time()
+    print("************** features build time:", end - start, "**************")
+
+    # Obtain labels for fine-tuning
+    if predict_distance:
+        labels_train = train_dataset_df[DISTANCE].values
+        class_train = labels_train.copy()
+    else:
+        class_train = train_dataset_df[LABEL].values
+        if model_task == Model_task.REGRESSION_TASK:
+            train_dataset_df = data_preprocessing(
+                train_dataset_df, trans_type=trans_type, trans_all_fold=trans_all_fold,
+                trans_only_positive=trans_only_positive)
+            labels_train = train_dataset_df[READS].values
+        else:
+            labels_train = class_train
+
+    indices = np.arange(len(labels_train))
+    indices = shuffle(indices, random_state=SEED)
+    class_train, labels_train = class_train[indices], labels_train[indices]
+    if isinstance(features_train, list):
+        features_train = [feature_item[indices] for feature_item in features_train]
+        input_shape = [feature_item.shape[1:] for feature_item in features_train]
+    else:
+        features_train = features_train[indices]
+        input_shape = features_train.shape[1:]
+
+    # Load pre-trained model
+    pretrained_model = None
+    try:
+        from OT_deep_score_src.models_inter import Model
+        pretrained_model = Model.load_model_class_from_file(pretrained_model_path)
+        print(f"Successfully loaded pre-trained model from: {pretrained_model_path}")
+    except Exception as e:
+        print(f"Warning: Could not load pre-trained model from {pretrained_model_path}: {e}")
+        raise ValueError(f"Failed to load pre-trained model for fine-tuning: {e}")
+
+    # Create new model instance for fine-tuning
+    model, fit_kwargs = model_selection(
+        model_task, model_type, model_parameters, gpu, pretrained_model, val_size=val_size,
+        input_shape=input_shape, file_path_and_name=file_path_and_name if save_train_log else None)
+
+    # Update fit parameters if num_epochs or learning_rate specified
+    if fit_parameters is not None:
+        fit_kwargs.update(fit_parameters)
+    if num_epochs is not None:
+        fit_kwargs['epochs'] = num_epochs
+    if learning_rate is not None:
+        fit_kwargs['learning_rate'] = learning_rate
+
+    start = time.time()
+    
+    # Check if model exists and avoid retraining if requested
+    succeed_in_loading_model = False
+    if avoid_retrain:
+        try:
+            model.load(file_path_and_name)
+            succeed_in_loading_model = True
+            print("Fine-tuned model found, loading it instead of fitting again.")
+        except Exception:
+            print("Fine-tuned model not found, starting the fine-tuning process.")
+
+    if not succeed_in_loading_model:
+        # Set the pre-trained model as the starting point for fine-tuning
+        model.model = pretrained_model
+        if isinstance(model, NN_model):
+            model.compile()
+        else:
+            raise ValueError("Cannot fine-tune for non NN-model (only neural networks support fine-tuning)")
+        
+        # Fine-tune the model on new data
+        model.fit(features_train, labels_train,
+                  sample_weight=build_sampleweight(class_train) if sample_weight else None,
+                  **fit_kwargs)
+
+    end = time.time()
+    print("************** fine-tuning time:", end - start, "**************")
+
+    if save_model:
+        Path(file_path_and_name).parent.mkdir(parents=True, exist_ok=True)
+        print(f"Saving fine-tuned model to: {file_path_and_name}")
+        model.save_model_instance(file_path_and_name)
+
+    # Force call to the garbage collector
+    gc.collect()
+
+    return model

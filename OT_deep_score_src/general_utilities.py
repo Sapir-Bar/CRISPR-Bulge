@@ -14,9 +14,8 @@ N_CORES = os.cpu_count() if isinstance(os.cpu_count(), int) else 1
 
 # ##############paths######################
 HOME_DIR = str(pathlib.Path(__file__).parent.parent.absolute()) + "/"  # project path
-print("HOME_DIR:", HOME_DIR)
 FILES_DIR = HOME_DIR + "files/"
-DATASETS_PATH = FILES_DIR + "datasets_normalized_reads/"
+DATASETS_PATH = FILES_DIR + "datasets/"
 
 # #################constants##################
 SEED = 10
@@ -155,6 +154,7 @@ class Data_type(Enum):
     GUIDE_SEQ = "GUIDEseq"
     NEW_GUIDE_SEQ = "NewGUIDEseq"
     FULL_GUIDE_SEQ = "FullGUIDEseq"
+    GUIDE_SEQ_2 = "GUIDE-seq-2"
 
     RHAMP_SEQ = "RHAMPseq"  # RHAMP-seq from the CHANGE-seq study 
     REFINED_TURE_OT = "Refined_TrueOT"

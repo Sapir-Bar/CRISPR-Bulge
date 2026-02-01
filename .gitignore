@@ -1,8 +1,9 @@
 .DS_Store
 files/datasets
-files/datasets_normalized_reads
 files/bulges
 files/hg38
+files/predictions
+crispr_bulge_v.egg-info/
 *__pycache__
 *.log
 
